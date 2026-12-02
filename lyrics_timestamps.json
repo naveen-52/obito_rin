@@ -1,9 +1,101 @@
 {
   "source_video": "source_obito_rin.mp4",
-  "audio_file": null,
-  "duration_sec": 31.066667,
+  "audio_file": "obito_rin_audio.mpeg",
+  "container_format": "mp3",
+  "duration_sec": 30.660979,
+  "decoded_audio_duration_sec": 30.660979,
   "target_fps": 30,
-  "target_frames": 932,
-  "lyrics": [],
-  "notes": "Populate 'audio_file' and 'lyrics' ([{start, end, text, display_lines}]) when audio and lyrics are provided, then re-run obito_rin.py --export-mp4 obito_rin.mp4."
+  "target_frames": 920,
+  "sample_rate_hz": 48000,
+  "channels": 2,
+  "lyrics": [
+    {
+      "index": 1,
+      "start": 0.00,
+      "end": 3.30,
+      "text": "All I dream of is your eyes,",
+      "display_lines": [
+        "All I dream of is your eyes,"
+      ],
+      "notes": "Vocal onset 'All' at 0.08s, sustains 'eyes' through ~3.10s."
+    },
+    {
+      "index": 2,
+      "start": 3.36,
+      "end": 6.65,
+      "text": "all I long for is your touch",
+      "display_lines": [
+        "all I long for is your touch"
+      ],
+      "notes": "Vocal onset 'all I long' at 3.42s, sustains 'touch' through ~6.40s."
+    },
+    {
+      "index": 3,
+      "start": 7.05,
+      "end": 10.48,
+      "text": "And, darling, something tells me",
+      "display_lines": [
+        "And, darling,",
+        "something tells me"
+      ],
+      "notes": "Vocal onset 'And, darling' at 7.12s, finishes 'me' at 10.44s."
+    },
+    {
+      "index": 4,
+      "start": 10.52,
+      "end": 13.55,
+      "text": "it's enough, mm",
+      "display_lines": [
+        "it's enough, mm"
+      ],
+      "notes": "Vocal onset 'it's enough' at 10.55s followed by 'mm' ending at ~13.45s."
+    },
+    {
+      "index": 5,
+      "start": 13.66,
+      "end": 16.85,
+      "text": "You can say that I'm a fool",
+      "display_lines": [
+        "You can say that I'm a fool"
+      ],
+      "notes": "Vocal onset 'You can say' at 13.72s, finishes 'fool' by ~16.65s."
+    },
+    {
+      "index": 6,
+      "start": 17.08,
+      "end": 20.38,
+      "text": "and I don't know very much",
+      "display_lines": [
+        "and I don't know very much"
+      ],
+      "notes": "Vocal onset 'and I' at 17.15s, finishes 'much' around 20.20s."
+    },
+    {
+      "index": 7,
+      "start": 20.58,
+      "end": 21.92,
+      "text": "But I think",
+      "display_lines": [
+        "But I think"
+      ],
+      "notes": "Vocal onset 'But I think' at 20.65s before dramatic pause."
+    },
+    {
+      "index": 8,
+      "start": 21.96,
+      "end": 24.50,
+      "text": "they call this love",
+      "display_lines": [
+        "they call this love"
+      ],
+      "notes": "Vocal onset 'they call' at 22.02s, finishes 'love' by 24.30s; instrumental outro follows 24.50s-30.66s."
+    }
+  ],
+  "instrumental_gaps": [
+    {
+      "start": 24.50,
+      "end": 30.66,
+      "description": "Instrumental piano/guitar/strings outro tail after final vocal 'love'"
+    }
+  ]
 }

@@ -136,7 +136,7 @@
 
     <video
       id="animationVideo"
-      src="obito_rin.mp4?v=20261202e"
+      src="obito_rin.mp4?v=20261203a"
       playsinline
       webkit-playsinline
       preload="auto"
@@ -150,11 +150,11 @@
     <div class="ending-screen" id="endingScreen" aria-hidden="true">
       <div class="ending-dot"></div>
       <p class="ending-title">Obito &amp; Rin</p>
-      <p class="ending-sub">Until Again</p>
+      <p class="ending-sub">I Think They Call This Love</p>
     </div>
   </main>
 
-  <script src="extended_scene.js?v=20261202e"></script>
+  <script src="extended_scene.js?v=20261203a"></script>
   <script>
     const { ExtendedDotMatrixScene, computeLayout, BASE_W, BASE_H, CELL_SIZE } = window.ObitoRinExtended;
     const CENTER_PX_W = BASE_W * CELL_SIZE;
@@ -280,7 +280,7 @@
         cancelAnimationFrame(rafId);
         rafId = 0;
       }
-      drawFrame(video.duration || 31.07, true);
+      drawFrame(video.duration || 30.66, true);
       soundPrompt.classList.remove("visible");
       endingScreen.classList.add("visible");
       endingScreen.setAttribute("aria-hidden", "false");
