@@ -1,5 +1,4 @@
 source_obito_rin.mp4
-person_masks.npz
 obito_rin.py
 *.png
 __pycache__/
