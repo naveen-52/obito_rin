@@ -1,0 +1,9 @@
+{
+  "source_video": "source_obito_rin.mp4",
+  "audio_file": null,
+  "duration_sec": 31.066667,
+  "target_fps": 30,
+  "target_frames": 932,
+  "lyrics": [],
+  "notes": "Populate 'audio_file' and 'lyrics' ([{start, end, text, display_lines}]) when audio and lyrics are provided, then re-run obito_rin.py --export-mp4 obito_rin.mp4."
+}

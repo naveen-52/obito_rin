@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Obito &amp; Rin</title>
+  <link rel="icon" href="data:," />
+  <meta name="description" content="Obito and Rin procedural dot-matrix experience." />
+  <style>
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #000000;
+      color: #ffd8f4;
+      overflow: hidden;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    .stage {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100dvh;
+      background: #000000;
+      overflow: hidden;
+      cursor: pointer;
+    }
+
+    .ext-canvas {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      display: block;
+      pointer-events: none;
+      z-index: 1;
+    }
+
+    video {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      display: block;
+      background: #000000;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .sound-prompt {
+      position: fixed;
+      left: 50%;
+      bottom: max(24px, env(safe-area-inset-bottom));
+      transform: translate(-50%, 8px);
+      padding: 10px 18px;
+      border-radius: 999px;
+      background: rgba(16, 12, 20, 0.72);
+      border: 1px solid rgba(255, 216, 244, 0.20);
+      backdrop-filter: blur(8px);
+      color: rgba(255, 240, 250, 0.94);
+      font-size: 0.875rem;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.35s ease, transform 0.35s ease;
+      z-index: 10;
+    }
+
+    .sound-prompt.visible {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
+
+    .ending-screen {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.78);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      text-align: center;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.9s ease;
+      z-index: 20;
+    }
+
+    .ending-screen.visible {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .ending-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: rgba(255, 184, 232, 0.88);
+      box-shadow: 0 0 18px rgba(255, 184, 232, 0.55);
+      margin-bottom: 4px;
+    }
+
+    .ending-title {
+      margin: 0;
+      font-size: 1.05rem;
+      font-weight: 500;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: rgba(255, 240, 250, 0.94);
+    }
+
+    .ending-sub {
+      margin: 0;
+      font-size: 0.82rem;
+      letter-spacing: 0.06em;
+      color: rgba(255, 184, 232, 0.72);
+    }
+  </style>
+</head>
+<body>
+  <main class="stage" id="stage">
+    <canvas class="ext-canvas" id="extCanvas"></canvas>
+
+    <video
+      id="animationVideo"
+      src="obito_rin.mp4?v=20261202b"
+      playsinline
+      webkit-playsinline
+      preload="auto"
+      disablepictureinpicture
+    ></video>
+
+    <div class="sound-prompt" id="soundPrompt" role="status" aria-live="polite">
+      Tap anywhere to start with sound
+    </div>
+
+    <div class="ending-screen" id="endingScreen" aria-hidden="true">
+      <div class="ending-dot"></div>
+      <p class="ending-title">Obito &amp; Rin</p>
+      <p class="ending-sub">Until Again</p>
+    </div>
+  </main>
+
+  <script src="extended_scene.js?v=20261202b"></script>
+  <script>
+    const { ExtendedDotMatrixScene, computeLayout, BASE_W, BASE_H, CELL_SIZE } = window.ObitoRinExtended;
+    const CENTER_PX_W = BASE_W * CELL_SIZE;
+    const CENTER_PX_H = BASE_H * CELL_SIZE;
+
+    const stage = document.getElementById("stage");
+    const extCanvas = document.getElementById("extCanvas");
+    const video = document.getElementById("animationVideo");
+    const soundPrompt = document.getElementById("soundPrompt");
+    const endingScreen = document.getElementById("endingScreen");
+
+    const extCtx = extCanvas.getContext("2d", { alpha: false });
+    const hazeCanvas = document.createElement("canvas");
+    const hazeCtx = hazeCanvas.getContext("2d");
+    const bloomCanvas = document.createElement("canvas");
+    const bloomCtx = bloomCanvas.getContext("2d");
+
+    let scene = null;
+    let mainData = null;
+    let hazeData = null;
+    let bloomData = null;
+    let currentBoundsKey = "";
+    let lastRenderedT = -1;
+    let rafId = 0;
+
+    let awaitingSoundTap = false;
+    let userActivated = false;
+    let completed = false;
+
+    function updateLayout() {
+      const vw = stage.clientWidth || window.innerWidth || document.documentElement.clientWidth || CENTER_PX_W;
+      const vh = stage.clientHeight || window.innerHeight || document.documentElement.clientHeight || CENTER_PX_H;
+      const lay = computeLayout(vw, vh);
+
+      video.style.width = lay.centerW + "px";
+      video.style.height = lay.centerH + "px";
+      extCanvas.style.width = lay.canvasW + "px";
+      extCanvas.style.height = lay.canvasH + "px";
+
+      const key = `${lay.xMin},${lay.xMax},${lay.yMin},${lay.yMax}`;
+      if (key !== currentBoundsKey) {
+        currentBoundsKey = key;
+        scene = new ExtendedDotMatrixScene(lay.xMin, lay.xMax, lay.yMin, lay.yMax);
+        extCanvas.width = scene.pixW;
+        extCanvas.height = scene.pixH;
+        hazeCanvas.width = scene.halfW;
+        hazeCanvas.height = scene.halfH;
+        bloomCanvas.width = scene.halfW;
+        bloomCanvas.height = scene.halfH;
+
+        mainData = extCtx.createImageData(scene.pixW, scene.pixH);
+        hazeData = hazeCtx.createImageData(scene.halfW, scene.halfH);
+        bloomData = bloomCtx.createImageData(scene.halfW, scene.halfH);
+        lastRenderedT = -1;
+      }
+
+      drawFrame(video.currentTime || 0, true);
+    }
+
+    function drawFrame(tSec, force) {
+      if (!scene || !mainData) return;
+      const videoReady = video.readyState >= 2 && video.videoWidth > 0;
+      if (!force && Math.abs(tSec - lastRenderedT) < 0.015) return;
+      lastRenderedT = tSec;
+
+      scene.renderToImageData(tSec, mainData, hazeData, bloomData, videoReady);
+      extCtx.globalAlpha = 1.0;
+      extCtx.globalCompositeOperation = "source-over";
+      extCtx.putImageData(mainData, 0, 0);
+
+      hazeCtx.putImageData(hazeData, 0, 0);
+      bloomCtx.putImageData(bloomData, 0, 0);
+
+      extCtx.globalAlpha = 30.0 / 255.0;
+      extCtx.drawImage(hazeCanvas, 0, 0, scene.pixW, scene.pixH);
+
+      extCtx.globalAlpha = 1.0;
+      extCtx.globalCompositeOperation = "lighter";
+      extCtx.drawImage(bloomCanvas, 0, 0, scene.pixW, scene.pixH);
+      extCtx.globalCompositeOperation = "source-over";
+
+      if (videoReady) {
+        const cx = -scene.xMin * CELL_SIZE;
+        const cy = -scene.yMin * CELL_SIZE;
+        extCtx.drawImage(video, cx, cy, CENTER_PX_W, CENTER_PX_H);
+      }
+    }
+
+    function tick() {
+      if (completed) {
+        rafId = 0;
+        return;
+      }
+      drawFrame(video.currentTime || 0, false);
+      rafId = requestAnimationFrame(tick);
+    }
+
+    function ensureRenderLoop() {
+      if (!rafId && !completed) {
+        rafId = requestAnimationFrame(tick);
+      }
+    }
+
+    function requestStageFullscreen() {
+      if (document.fullscreenElement || document.webkitFullscreenElement) return;
+      const fn = stage.requestFullscreen || stage.webkitRequestFullscreen;
+      if (typeof fn === "function") {
+        try {
+          const maybePromise = fn.call(stage);
+          if (maybePromise && typeof maybePromise.catch === "function") {
+            maybePromise.catch(() => {});
+          }
+        } catch (_err) {
+          // Ignore browsers that restrict fullscreen
+        }
+      }
+    }
+
+    function showEnding() {
+      completed = true;
+      awaitingSoundTap = false;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      drawFrame(video.duration || 31.07, true);
+      soundPrompt.classList.remove("visible");
+      endingScreen.classList.add("visible");
+      endingScreen.setAttribute("aria-hidden", "false");
+    }
+
+    async function startExperience() {
+      completed = false;
+      userActivated = false;
+      video.loop = false;
+      video.controls = false;
+      endingScreen.classList.remove("visible");
+      endingScreen.setAttribute("aria-hidden", "true");
+
+      updateLayout();
+      ensureRenderLoop();
+
+      try {
+        if (video.readyState >= 1) {
+          video.currentTime = 0;
+        }
+      } catch (_err) {
+        // Ignore seek error before metadata loads
+      }
+
+      video.muted = false;
+      video.defaultMuted = false;
+      video.volume = 1.0;
+
+      try {
+        await video.play();
+        if (userActivated || completed) return;
+        if (!video.muted && !video.paused) {
+          awaitingSoundTap = false;
+          soundPrompt.classList.remove("visible");
+          return;
+        }
+      } catch (_err) {
+        // Autoplay with sound was blocked by browser policy
+      }
+
+      if (userActivated || completed) return;
+
+      awaitingSoundTap = true;
+      soundPrompt.classList.add("visible");
+      video.muted = true;
+      try {
+        await video.play();
+      } catch (_err2) {
+        // Even muted autoplay blocked; first tap starts both
+      }
+    }
+
+    function handleUserInteraction() {
+      if (completed) return;
+      userActivated = true;
+
+      const needsSoundStart = awaitingSoundTap || video.muted || video.paused;
+      const wasMutedPreview = awaitingSoundTap || video.muted;
+
+      awaitingSoundTap = false;
+      soundPrompt.classList.remove("visible");
+
+      video.muted = false;
+      video.defaultMuted = false;
+      video.volume = 1.0;
+
+      if (wasMutedPreview && video.readyState >= 1 && video.currentTime > 0.35) {
+        try {
+          video.currentTime = 0;
+        } catch (_err) {
+          // Ignore seek errors
+        }
+      }
+
+      if (needsSoundStart) {
+        const playPromise = video.play();
+        if (playPromise && typeof playPromise.then === "function") {
+          playPromise
+            .then(() => {
+              if (video.muted || video.paused) {
+                awaitingSoundTap = true;
+                soundPrompt.classList.add("visible");
+              }
+            })
+            .catch(() => {
+              awaitingSoundTap = true;
+              soundPrompt.classList.add("visible");
+            });
+        }
+      }
+
+      ensureRenderLoop();
+      requestStageFullscreen();
+    }
+
+    document.addEventListener("fullscreenchange", () => {
+      updateLayout();
+      if (completed || !userActivated) return;
+      if (video.muted || video.paused) {
+        video.muted = false;
+        video.volume = 1.0;
+        video.play().catch(() => {});
+      }
+    });
+
+    window.addEventListener("resize", updateLayout);
+
+    video.addEventListener("loadeddata", () => {
+      drawFrame(video.currentTime || 0, true);
+    });
+
+    video.addEventListener("ended", () => {
+      video.pause();
+      showEnding();
+    });
+
+    stage.addEventListener("click", handleUserInteraction);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        handleUserInteraction();
+      }
+    });
+
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted) {
+        startExperience();
+      }
+    });
+
+    startExperience();
+  </script>
+</body>
+</html>
