@@ -1,9 +1,8 @@
-"""Procedural dot-matrix Obito & Rin animation renderer and MP4 exporter."""
+"""Procedural white-on-black dot-matrix Obito & Rin renderer and MP4 exporter."""
 
 from __future__ import annotations
 
 import argparse
-import base64
 import json
 import math
 import os
@@ -12,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pygame
+from scipy.ndimage import gaussian_filter, sobel
 
 # Logical grid (16:9 upright) and 5x5 dot-matrix upscale -> 850x480
 GRID_W, GRID_H = 170, 96
@@ -19,10 +19,8 @@ CELL_SIZE = 5
 WIN_W, WIN_H = GRID_W * CELL_SIZE, GRID_H * CELL_SIZE
 FPS = 30
 SOURCE_VIDEO = "source_obito_rin.mp4"
+MASKS_FILE = "person_masks.npz"
 LYRICS_FILE = "lyrics_timestamps.json"
-
-# Coordinate grids (shape: GRID_H x GRID_W)
-YY, XX = np.mgrid[0:GRID_H, 0:GRID_W].astype(np.float32)
 
 # 4x4 Bayer ordered dithering matrix normalized to [0, 1)
 BAYER_4X4 = (
@@ -38,30 +36,10 @@ BAYER_4X4 = (
     / 16.0
 )
 
-# Curated 72-color palette tailored for Obito & Rin across cliff, forest, meadow, and sakura afterlife
-PALETTE_HEX = [
-    # 0..7 Deep blacks, charcoals, hair & cloak darks
-    "#070608", "#141116", "#231e26", "#38313c", "#524956", "#726976", "#9a909c", "#c8c0c8",
-    # 8..11 Akatsuki crimson & Tobi swirl mask orange
-    "#7c1620", "#b8222c", "#e63c42", "#e46a34",
-    # 12..18 Stone ledge slate & cool rock greys
-    "#272d34", "#3f4852", "#5b6772", "#7a8892", "#9aa8ae", "#bac6c8", "#dce4e2",
-    # 19..25 Rocky cliff tan, ochre & warm sandstone
-    "#4c3c24", "#6d5634", "#927446", "#b8945c", "#d6b47c", "#ecd09e", "#fae6c0",
-    # 26..33 Sunlit forest deep greens, emeralds & woodland rays
-    "#0c1c14", "#163022", "#224a32", "#346844", "#4e8a58", "#72b076", "#9cd498", "#ccf2c4",
-    # 34..39 Forest teal-cyan highlights & sunlit mist
-    "#285450", "#427a72", "#68a498", "#98d0c2", "#c8eee2", "#e8fbf4",
-    # 40..47 Golden meadow & fresh sunlit grass olives/ambers
-    "#343214", "#54501c", "#7a7226", "#a49636", "#ccb64c", "#ebd26e", "#faea9e", "#92b64a",
-    # 48..52 Navy Konoha outfits & headband blues
-    "#1a2038", "#2a345a", "#3e4e80", "#5a6ea4", "#869ac6",
-    # 53..59 Skin tones, brown hair & warm shadows
-    "#462c28", "#6e463e", "#986256", "#c68874", "#e6ae96", "#f8d0ba", "#ffeadd",
-    # 60..62 Violet cheek marks, soft lavender-pink & goggle amber
-    "#8858b4", "#d096cc", "#f69848",
-    # 63..71 Glowing pink/magenta sakura afterlife & pure white
-    "#381834", "#622856", "#8e3876", "#b84e98", "#de6cb8", "#f490d2", "#ffb8e8", "#ffd8f4", "#ffffff",
+# 32-level pure monochrome palette: #000000 pure black background -> crisp silver/white character dots
+PALETTE_HEX = ["#000000"] + [
+    f"#{v:02x}{v:02x}{v:02x}"
+    for v in np.round(np.linspace(24, 255, 31)).astype(int).tolist()
 ]
 
 
@@ -87,11 +65,6 @@ def build_palette_lut(palette: np.ndarray, levels: int = 32) -> np.ndarray:
 def smoothstep(x: np.ndarray | float) -> np.ndarray | float:
     t = np.clip(x, 0.0, 1.0)
     return t * t * (3.0 - 2.0 * t)
-
-
-def make_noise_grid(seed: int, h: int = 64, w: int = 64) -> np.ndarray:
-    rng = np.random.default_rng(seed)
-    return rng.random((h, w), dtype=np.float32)
 
 
 def box_blur_rgb(img: np.ndarray, radius: int) -> np.ndarray:
@@ -186,7 +159,7 @@ def load_upright_video_frames(video_path: Path, rotate_ccw: bool = True) -> np.n
 
 
 class DotMatrixRenderer:
-    """Quantizes low-res frames to the 72-color palette and renders a 5x5 dot grid."""
+    """Quantizes low-res frames to monochrome white-on-black and stamps 5x5 circular dots."""
 
     def __init__(self) -> None:
         self.lut_levels = 32
@@ -201,7 +174,7 @@ class DotMatrixRenderer:
 
         self.dot_levels = 32
         lums = np.linspace(0.0, 1.0, self.dot_levels, dtype=np.float32)[:, None, None]
-        rad = 1.68 + 0.54 * lums
+        rad = 1.55 + 0.65 * lums
         disc = 1.0 - smoothstep((r[None, :, :] - (rad - 0.65)) / 1.15)
         core = np.exp(-0.55 * (r[None, :, :] ** 2))
         kernels = 0.04 + 0.96 * (0.90 * disc + 0.10 * core)
@@ -209,8 +182,10 @@ class DotMatrixRenderer:
         self.palette_u8 = np.clip(np.round(PALETTE * 255.0), 0, 255).astype(np.uint16)
 
     def quantize_indices(self, rgb: np.ndarray) -> np.ndarray:
-        """Ordered-dithered palette quantization returning (GRID_H, GRID_W) palette indices."""
-        dithered = np.clip(rgb + (self.bayer_tile - 0.5)[..., None] * 0.056, 0.0, 1.0)
+        """Ordered-dithered monochrome quantization keeping true #000000 background pure black."""
+        dither = (self.bayer_tile - 0.5)[..., None] * 0.032
+        is_bg = np.max(rgb, axis=-1, keepdims=True) < 0.02
+        dithered = np.where(is_bg, 0.0, np.clip(rgb + dither, 0.03, 1.0))
         q = np.clip(
             np.round(dithered * (self.lut_levels - 1)).astype(np.int32),
             0,
@@ -219,7 +194,7 @@ class DotMatrixRenderer:
         return self.lut[q[..., 0], q[..., 1], q[..., 2]]
 
     def render_to_surface(self, rgb: np.ndarray, target: pygame.Surface) -> None:
-        """Quantize low-res RGB, draw brightness-modulated round dots + soft haze & bloom."""
+        """Quantize low-res RGB, draw white circular dots on pure #000000 black + subtle bloom."""
         idx = self.quantize_indices(rgb)
         pix = PALETTE[idx]
         pix_u16 = self.palette_u8[idx]
@@ -240,10 +215,10 @@ class DotMatrixRenderer:
             (np.clip(haze_lo, 0.0, 1.0) * 255).astype(np.uint8).transpose(1, 0, 2)
         )
         haze_full = pygame.transform.smoothscale(haze_surf, (WIN_W, WIN_H))
-        haze_full.set_alpha(30)
+        haze_full.set_alpha(26)
 
-        shine = np.clip(pix_half - 0.76, 0.0, 1.0) * 1.55
-        bloom_lo = box_blur_rgb(shine, 1) * 0.50 + box_blur_rgb(shine, 2) * 0.42
+        shine = np.clip(pix_half - 0.72, 0.0, 1.0) * 1.45
+        bloom_lo = box_blur_rgb(shine, 1) * 0.48 + box_blur_rgb(shine, 2) * 0.38
         bloom_surf = pygame.surfarray.make_surface(
             (np.clip(bloom_lo, 0.0, 1.0) * 255).astype(np.uint8).transpose(1, 0, 2)
         )
@@ -255,96 +230,34 @@ class DotMatrixRenderer:
 
 
 class ObitoRinScene:
-    """Combines upright dot-matrix video frames with scene-matched drifting particles & subtle glow."""
+    """Isolates Obito & Rin onto a pure #000000 black background with sculpted white dot-matrix shading."""
 
-    def __init__(self, frames: np.ndarray) -> None:
+    def __init__(self, frames: np.ndarray, masks: np.ndarray) -> None:
         self.frames = frames
+        self.masks = masks
         self.n_frames = len(frames)
         self.duration_sec = self.n_frames / float(FPS)
 
-        # Ambient particles shared conceptually with extended_scene.js
-        rng = np.random.default_rng(7701)
-        self.n_motes = 46
-        self.mote_x0 = rng.uniform(0.0, float(GRID_W), self.n_motes)
-        self.mote_y0 = rng.uniform(0.0, float(GRID_H), self.n_motes)
-        self.mote_speed_x = rng.uniform(-3.8, 3.8, self.n_motes)
-        self.mote_speed_y = rng.uniform(2.2, 6.2, self.n_motes)
-        self.mote_amp = rng.uniform(1.5, 4.5, self.n_motes)
-        self.mote_freq = rng.uniform(0.9, 2.2, self.n_motes)
-        self.mote_phase = rng.uniform(0.0, 2.0 * math.pi, self.n_motes)
-        self.mote_slot = rng.uniform(0.0, 1.0, self.n_motes)
-
-    def mood_weights(self, t_sec: float) -> tuple[float, float, float]:
-        """Return (cliff_w, forest_meadow_w, pink_afterlife_w) smoothly across the 31.07s arc."""
-        cliff = 1.0 - float(smoothstep((t_sec - 2.35) / 0.55))
-        pink = float(smoothstep((t_sec - 16.05) / 0.55))
-        forest = max(0.0, 1.0 - cliff - pink)
-        return cliff, forest, pink
-
-    def render_frame(self, t_sec: float) -> tuple[np.ndarray, tuple[float, float, float]]:
-        """Sample frame at t_sec, apply subtle clarity + ambient sakura/sunlit motes."""
+    def render_frame(self, t_sec: float) -> np.ndarray:
         idx = int(np.clip(round(t_sec * FPS), 0, self.n_frames - 1))
-        img = self.frames[idx].copy()
+        rgb = self.frames[idx]
+        m = self.masks[idx].astype(np.float32) / 255.0
 
-        # Gentle clarity & color richness so 5x5 dot-matrix pops cleanly
-        luma = (0.30 * img[..., 0] + 0.59 * img[..., 1] + 0.11 * img[..., 2])[..., None]
-        img = np.clip(luma + (img - luma) * 1.06, 0.0, 1.0)
+        lum = 0.30 * rgb[..., 0] + 0.59 * rgb[..., 1] + 0.11 * rgb[..., 2]
+        blur_l = gaussian_filter(lum, sigma=1.6)
+        ink = np.clip((blur_l - lum) * 2.6, 0.0, 0.55)
 
-        cliff_w, forest_w, pink_w = self.mood_weights(t_sec)
+        # Lift dark outfits/hair so every detail reads cleanly in white-silver dots on #000000
+        tone = 0.28 + 0.72 * (np.clip(lum, 0.0, 1.0) ** 0.78)
+        tone = np.clip(tone - ink, 0.08, 1.0)
 
-        # Subtle drifting particles: sunlit dust/pollen in forest/meadow, sakura petals in pink act
-        if pink_w > 0.15:
-            petal_col = np.array([1.00, 0.80, 0.94], dtype=np.float32)
-            spark_col = np.array([1.00, 0.95, 0.99], dtype=np.float32)
-            for k in range(self.n_motes):
-                if self.mote_slot[k] > 0.78 * pink_w:
-                    continue
-                wy = int((self.mote_y0[k] + t_sec * self.mote_speed_y[k]) % GRID_H)
-                wx = int(
-                    (
-                        self.mote_x0[k]
-                        + t_sec * (self.mote_speed_x[k] - 1.6)
-                        + self.mote_amp[k] * math.sin(t_sec * self.mote_freq[k] + self.mote_phase[k])
-                    )
-                    % GRID_W
-                )
-                # Keep central face zone uncluttered during close-ups
-                if 50 <= wx <= 120 and 20 <= wy <= 74 and (k % 3 != 0):
-                    continue
-                col = spark_col if (k % 4 == 0) else petal_col
-                a = 0.46 * pink_w
-                img[wy, wx] = np.clip(img[wy, wx] * (1.0 - a) + col * a, 0.0, 1.0)
-        elif forest_w > 0.25:
-            mote_col = np.array([0.96, 0.98, 0.78], dtype=np.float32)
-            for k in range(self.n_motes):
-                if self.mote_slot[k] > 0.48 * forest_w:
-                    continue
-                wy = int((self.mote_y0[k] - t_sec * (self.mote_speed_y[k] * 0.45)) % GRID_H)
-                wx = int(
-                    (
-                        self.mote_x0[k]
-                        + t_sec * (self.mote_speed_x[k] * 0.6)
-                        + self.mote_amp[k] * math.sin(t_sec * self.mote_freq[k] + self.mote_phase[k])
-                    )
-                    % GRID_W
-                )
-                if 48 <= wx <= 122 and 18 <= wy <= 76 and (k % 3 != 0):
-                    continue
-                a = 0.34 * forest_w
-                img[wy, wx] = np.clip(img[wy, wx] * (1.0 - a) + mote_col * a, 0.0, 1.0)
-        elif cliff_w > 0.25:
-            dust_col = np.array([0.90, 0.84, 0.72], dtype=np.float32)
-            for k in range(self.n_motes):
-                if self.mote_slot[k] > 0.32 * cliff_w:
-                    continue
-                wy = int((self.mote_y0[k] + t_sec * 1.1) % GRID_H)
-                wx = int((self.mote_x0[k] + t_sec * 3.0) % GRID_W)
-                if 58 <= wx <= 112 and 24 <= wy <= 72:
-                    continue
-                a = 0.28 * cliff_w
-                img[wy, wx] = np.clip(img[wy, wx] * (1.0 - a) + dust_col * a, 0.0, 1.0)
+        gx = sobel(m, axis=1)
+        gy = sobel(m, axis=0)
+        rim = np.clip(np.hypot(gx, gy) * 0.45, 0.0, 0.35) * (m > 0.14)
 
-        return np.clip(img, 0.0, 1.0), (cliff_w, forest_w, pink_w)
+        fg = np.clip((m - 0.14) / 0.36, 0.0, 1.0)
+        val = np.clip(tone + rim, 0.0, 1.0) * fg
+        return np.stack([val, val, val], axis=-1)
 
 
 # 6-pixel-tall proportional bold pixel font for 170x96 dot-matrix lyric rendering
@@ -440,7 +353,7 @@ def render_pixel_text_mask(lines: list[str], y_bottom: int = 90) -> np.ndarray:
 
 
 class LyricOverlay:
-    """Pre-renders dot-matrix lyric masks and adapts contrast against any scene background."""
+    """Pre-renders crisp white dot-matrix lyric masks with strong contrast shadow over white dots."""
 
     def __init__(self, config_path: Path) -> None:
         self.entries: list[dict] = []
@@ -457,47 +370,27 @@ class LyricOverlay:
             sh_diag = np.roll(np.roll(mask, 1, axis=0), 1, axis=1)
             sh_right = np.roll(mask, 1, axis=1)
             shadow = np.clip(
-                np.maximum(sh_diag, np.maximum(sh_down * 0.88, sh_right * 0.58)) - mask,
+                np.maximum(sh_diag, np.maximum(sh_down * 0.92, sh_right * 0.65)) - mask,
                 0.0,
                 1.0,
             )
-            aura = box_blur_rgb(mask[..., None], 1)[..., 0]
-            aura = np.clip(aura - mask * 0.65 - shadow * 0.5, 0.0, 1.0)
-            soft_cloud = np.clip(box_blur_rgb(mask[..., None], 2)[..., 0] * 1.6, 0.0, 1.0)
-            region_mask = (mask > 0.1) | (shadow > 0.1)
+            soft_cloud = np.clip(box_blur_rgb(mask[..., None], 2)[..., 0] * 1.8, 0.0, 1.0)
             self.entries.append(
                 {
                     "start": float(item["start"]),
                     "end": float(item["end"]),
                     "mask": mask,
                     "shadow": shadow,
-                    "aura": aura,
                     "soft_cloud": soft_cloud,
-                    "region_mask": region_mask,
                 }
             )
 
-    def apply(
-        self,
-        img: np.ndarray,
-        audio_t: float | None,
-        mood_w: tuple[float, float, float],
-    ) -> None:
+    def apply(self, img: np.ndarray, audio_t: float | None) -> None:
         if audio_t is None or not self.entries:
             return
         fade_in = 0.22
         fade_out = 0.25
-        cliff_w, forest_w, pink_w = mood_w
-        core_col = (
-            cliff_w * np.array([1.00, 0.96, 0.88], dtype=np.float32)
-            + forest_w * np.array([0.99, 0.98, 0.90], dtype=np.float32)
-            + pink_w * np.array([1.00, 0.95, 0.98], dtype=np.float32)
-        )
-        glow_col = (
-            cliff_w * np.array([0.96, 0.84, 0.62], dtype=np.float32)
-            + forest_w * np.array([0.82, 0.96, 0.72], dtype=np.float32)
-            + pink_w * np.array([0.98, 0.72, 0.90], dtype=np.float32)
-        )
+        core_col = np.array([1.00, 1.00, 1.00], dtype=np.float32)
 
         for entry in self.entries:
             s, e = entry["start"], entry["end"]
@@ -508,68 +401,12 @@ class LyricOverlay:
                 if alpha <= 0.01:
                     return
 
-                bg_lum_map = 0.30 * img[..., 0] + 0.59 * img[..., 1] + 0.11 * img[..., 2]
-                bg_lum_p85 = float(np.percentile(bg_lum_map[entry["region_mask"]], 85))
-                contrast_need = float(smoothstep((bg_lum_p85 - 0.38) / 0.42))
-
-                local_dark = np.clip((bg_lum_map - 0.15) / 0.65, 0.38, 1.0)
-                sh_strength = (0.62 + 0.34 * contrast_need) * local_dark
-                bright_bg = float(smoothstep((bg_lum_p85 - 0.65) / 0.22))
-                if bright_bg > 0.01:
-                    cloud_k = (entry["soft_cloud"] * (0.50 * bright_bg * alpha))[..., None]
-                    img *= 1.0 - cloud_k
-
-                img *= 1.0 - (entry["shadow"] * sh_strength * alpha)[..., None]
-                aura = (entry["aura"] * ((0.24 - 0.10 * bright_bg) * alpha))[..., None]
-                img += aura * glow_col
-
-                m = (entry["mask"] * (0.98 * alpha))[..., None]
+                img *= 1.0 - (entry["soft_cloud"] * (0.65 * alpha))[..., None]
+                img *= 1.0 - (entry["shadow"] * (0.95 * alpha))[..., None]
+                m = (entry["mask"] * alpha)[..., None]
                 img[:] = img * (1.0 - m) + core_col * m
                 np.clip(img, 0.0, 1.0, out=img)
                 return
-
-
-def build_border_profile_payload(frames: np.ndarray, step: int = 2) -> dict:
-    """Extract compact 15fps perimeter RGB profiles & noise grids for seamless extended_scene.js."""
-    sampled = frames[::step].copy()
-    luma = (0.30 * sampled[..., 0] + 0.59 * sampled[..., 1] + 0.11 * sampled[..., 2])[..., None]
-    sampled = np.clip(luma + (sampled - luma) * 1.06, 0.0, 1.0)
-    n_kf = len(sampled)
-
-    # Bin perimeter: 17 along X (top & bot), 10 along Y (left & right)
-    x_bins = np.linspace(0, GRID_W - 1, 17).astype(np.int32)
-    y_bins = np.linspace(0, GRID_H - 1, 10).astype(np.int32)
-
-    top_strip = sampled[:, 0:2, :, :].mean(axis=1)[:, x_bins, :]     # (n_kf, 17, 3)
-    bot_strip = sampled[:, -2:, :, :].mean(axis=1)[:, x_bins, :]     # (n_kf, 17, 3)
-    left_strip = sampled[:, :, 0:2, :].mean(axis=2)[:, y_bins, :]    # (n_kf, 10, 3)
-    right_strip = sampled[:, :, -2:, :].mean(axis=2)[:, y_bins, :]   # (n_kf, 10, 3)
-
-    packed = np.concatenate(
-        [
-            top_strip.reshape(n_kf, -1),
-            bot_strip.reshape(n_kf, -1),
-            left_strip.reshape(n_kf, -1),
-            right_strip.reshape(n_kf, -1),
-        ],
-        axis=1,
-    )
-    packed_u8 = np.clip(np.round(packed * 255.0), 0, 255).astype(np.uint8)
-
-    noise_a = np.clip(np.round(make_noise_grid(501, 64, 64) * 255.0), 0, 255).astype(np.uint8)
-    noise_b = np.clip(np.round(make_noise_grid(602, 64, 64) * 255.0), 0, 255).astype(np.uint8)
-
-    return {
-        "fps": FPS / float(step),
-        "n_keyframes": n_kf,
-        "duration_sec": len(frames) / float(FPS),
-        "nx": 17,
-        "ny": 10,
-        "stride_bytes": int(packed_u8.shape[1]),
-        "borders_b64": base64.b64encode(packed_u8.tobytes()).decode("ascii"),
-        "noise_a_b64": base64.b64encode(noise_a.tobytes()).decode("ascii"),
-        "noise_b_b64": base64.b64encode(noise_b.tobytes()).decode("ascii"),
-    }
 
 
 def export_mp4(
@@ -580,7 +417,7 @@ def export_mp4(
     output_mp4: Path,
     duration_sec: float,
 ) -> None:
-    """Render exact 30 fps frames and mux with audio (or clean silent stereo AAC if pending)."""
+    """Render exact 30 fps frames and mux with audio (or silent stereo AAC if pending)."""
     ffmpeg_exe = get_ffmpeg_exe()
     n_frames = int(math.ceil(duration_sec * FPS))
     surf = pygame.Surface((WIN_W, WIN_H))
@@ -636,8 +473,8 @@ def export_mp4(
     try:
         for i in range(n_frames):
             t_sec = i / float(FPS)
-            frame_rgb, mood_w = scene.render_frame(t_sec)
-            lyrics.apply(frame_rgb, t_sec, mood_w)
+            frame_rgb = scene.render_frame(t_sec)
+            lyrics.apply(frame_rgb, t_sec)
             renderer.render_to_surface(frame_rgb, surf)
             raw = pygame.image.tobytes(surf, "RGB")
             proc.stdin.write(raw)
@@ -651,13 +488,13 @@ def export_mp4(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Obito & Rin dot-matrix renderer")
+    parser = argparse.ArgumentParser(description="Obito & Rin white-on-black dot-matrix renderer")
     parser.add_argument("--source", type=str, default=SOURCE_VIDEO, help="Source MP4 path")
+    parser.add_argument("--masks", type=str, default=MASKS_FILE, help="Precomputed person masks NPZ")
     parser.add_argument("--audio", type=str, default="", help="Optional master audio path")
     parser.add_argument("--screenshot", type=str, default="", help="Save a single frame PNG and exit")
     parser.add_argument("--time", type=float, default=0.0, help="Start/screenshot time in seconds")
     parser.add_argument("--export-mp4", type=str, default="", help="Export synchronized MP4 and exit")
-    parser.add_argument("--export-borders", type=str, default="", help="Export border profile JSON and exit")
     parser.add_argument("--no-rotate", action="store_true", help="Skip 90-deg CCW rotation on source")
     parser.add_argument("--no-audio", action="store_true", help="Run without audio playback")
     args = parser.parse_args()
@@ -666,14 +503,15 @@ def main() -> None:
     source_path = Path(args.source)
     if not source_path.is_absolute():
         source_path = base_dir / source_path
+    masks_path = Path(args.masks)
+    if not masks_path.is_absolute():
+        masks_path = base_dir / masks_path
     lyrics_path = base_dir / LYRICS_FILE
 
     frames = load_upright_video_frames(source_path, rotate_ccw=not args.no_rotate)
-
-    if args.export_borders:
-        payload = build_border_profile_payload(frames)
-        Path(args.export_borders).write_text(json.dumps(payload), encoding="utf-8")
-        return
+    if not masks_path.exists():
+        raise FileNotFoundError(f"Person masks file not found: {masks_path}")
+    masks = np.load(masks_path)["masks"]
 
     audio_path: Path | None = None
     if args.audio:
@@ -694,14 +532,14 @@ def main() -> None:
     pygame.display.set_caption("obito_rin.py")
     clock = pygame.time.Clock()
 
-    scene = ObitoRinScene(frames)
+    scene = ObitoRinScene(frames, masks)
     renderer = DotMatrixRenderer()
     lyrics = LyricOverlay(lyrics_path)
     total_duration = probe_audio_duration(audio_path, scene.duration_sec)
 
     if args.screenshot:
-        frame_rgb, mood_w = scene.render_frame(args.time)
-        lyrics.apply(frame_rgb, args.time, mood_w)
+        frame_rgb = scene.render_frame(args.time)
+        lyrics.apply(frame_rgb, args.time)
         renderer.render_to_surface(frame_rgb, screen)
         pygame.image.save(screen, args.screenshot)
         pygame.quit()
@@ -748,8 +586,8 @@ def main() -> None:
         elif t_sec >= total_duration:
             break
 
-        frame_rgb, mood_w = scene.render_frame(t_sec)
-        lyrics.apply(frame_rgb, t_sec, mood_w)
+        frame_rgb = scene.render_frame(t_sec)
+        lyrics.apply(frame_rgb, t_sec)
         renderer.render_to_surface(frame_rgb, screen)
         pygame.display.flip()
 
