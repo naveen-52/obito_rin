@@ -13,9 +13,9 @@ from pathlib import Path
 import numpy as np
 import pygame
 
-# Logical grid (16:9 upright) and 5x5 dot-matrix upscale -> 850x480
-GRID_W, GRID_H = 170, 96
-CELL_SIZE = 5
+# Logical grid (16:9 upright) and 4x4 dot-matrix upscale -> 960x544 (clean, balanced dot-matrix clarity)
+GRID_W, GRID_H = 240, 136
+CELL_SIZE = 4
 WIN_W, WIN_H = GRID_W * CELL_SIZE, GRID_H * CELL_SIZE
 FPS = 30
 SOURCE_VIDEO = "source_obito_rin.mp4"
@@ -156,7 +156,7 @@ def load_upright_video_frames(video_path: Path, rotate_ccw: bool = True) -> np.n
     if rotate_ccw:
         vf_parts.append("transpose=2")
     vf_parts.append(f"fps={FPS}")
-    vf_parts.append(f"scale={GRID_W}:{GRID_H}:flags=area")
+    vf_parts.append(f"scale={GRID_W}:{GRID_H}:flags=lanczos")
     vf = ",".join(vf_parts)
 
     proc = subprocess.run(
@@ -201,16 +201,16 @@ class DotMatrixRenderer:
 
         self.dot_levels = 32
         lums = np.linspace(0.0, 1.0, self.dot_levels, dtype=np.float32)[:, None, None]
-        rad = 1.68 + 0.54 * lums
-        disc = 1.0 - smoothstep((r[None, :, :] - (rad - 0.65)) / 1.15)
-        core = np.exp(-0.55 * (r[None, :, :] ** 2))
+        rad = 1.32 + 0.44 * lums
+        disc = 1.0 - smoothstep((r[None, :, :] - (rad - 0.55)) / 0.95)
+        core = np.exp(-0.75 * (r[None, :, :] ** 2))
         kernels = 0.04 + 0.96 * (0.90 * disc + 0.10 * core)
         self.dot_lut_q = np.clip(np.round(kernels * 256.0), 0, 256).astype(np.uint16)
         self.palette_u8 = np.clip(np.round(PALETTE * 255.0), 0, 255).astype(np.uint16)
 
     def quantize_indices(self, rgb: np.ndarray) -> np.ndarray:
         """Ordered-dithered palette quantization returning (GRID_H, GRID_W) palette indices."""
-        dithered = np.clip(rgb + (self.bayer_tile - 0.5)[..., None] * 0.056, 0.0, 1.0)
+        dithered = np.clip(rgb + (self.bayer_tile - 0.5)[..., None] * 0.042, 0.0, 1.0)
         q = np.clip(
             np.round(dithered * (self.lut_levels - 1)).astype(np.int32),
             0,
@@ -292,6 +292,10 @@ class ObitoRinScene:
 
         cliff_w, forest_w, pink_w = self.mood_weights(t_sec)
 
+        # Keep central face zone uncluttered during close-ups
+        face_x0, face_x1 = int(GRID_W * 0.29), int(GRID_W * 0.71)
+        face_y0, face_y1 = int(GRID_H * 0.21), int(GRID_H * 0.77)
+
         # Subtle drifting particles: sunlit dust/pollen in forest/meadow, sakura petals in pink act
         if pink_w > 0.15:
             petal_col = np.array([1.00, 0.80, 0.94], dtype=np.float32)
@@ -308,8 +312,7 @@ class ObitoRinScene:
                     )
                     % GRID_W
                 )
-                # Keep central face zone uncluttered during close-ups
-                if 50 <= wx <= 120 and 20 <= wy <= 74 and (k % 3 != 0):
+                if face_x0 <= wx <= face_x1 and face_y0 <= wy <= face_y1 and (k % 3 != 0):
                     continue
                 col = spark_col if (k % 4 == 0) else petal_col
                 a = 0.46 * pink_w
@@ -328,7 +331,7 @@ class ObitoRinScene:
                     )
                     % GRID_W
                 )
-                if 48 <= wx <= 122 and 18 <= wy <= 76 and (k % 3 != 0):
+                if face_x0 <= wx <= face_x1 and face_y0 <= wy <= face_y1 and (k % 3 != 0):
                     continue
                 a = 0.34 * forest_w
                 img[wy, wx] = np.clip(img[wy, wx] * (1.0 - a) + mote_col * a, 0.0, 1.0)
@@ -339,7 +342,7 @@ class ObitoRinScene:
                     continue
                 wy = int((self.mote_y0[k] + t_sec * 1.1) % GRID_H)
                 wx = int((self.mote_x0[k] + t_sec * 3.0) % GRID_W)
-                if 58 <= wx <= 112 and 24 <= wy <= 72:
+                if face_x0 <= wx <= face_x1 and face_y0 <= wy <= face_y1:
                     continue
                 a = 0.28 * cliff_w
                 img[wy, wx] = np.clip(img[wy, wx] * (1.0 - a) + dust_col * a, 0.0, 1.0)
@@ -411,7 +414,7 @@ PIXEL_FONT_6: dict[str, tuple[str, ...]] = {
 }
 
 
-def render_pixel_text_mask(lines: list[str], y_bottom: int = 90) -> np.ndarray:
+def render_pixel_text_mask(lines: list[str], y_bottom: int = 128) -> np.ndarray:
     """Render 1 or 2 centered lines of 6px pixel text into a (GRID_H, GRID_W) float32 mask."""
     mask = np.zeros((GRID_H, GRID_W), dtype=np.float32)
     line_h = 6
@@ -452,7 +455,7 @@ class LyricOverlay:
 
         for item in raw_entries:
             lines = item.get("display_lines") or [item["text"]]
-            mask = render_pixel_text_mask(lines, y_bottom=90)
+            mask = render_pixel_text_mask(lines, y_bottom=128)
             sh_down = np.roll(mask, 1, axis=0)
             sh_diag = np.roll(np.roll(mask, 1, axis=0), 1, axis=1)
             sh_right = np.roll(mask, 1, axis=1)
