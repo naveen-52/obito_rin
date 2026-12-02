@@ -247,15 +247,15 @@ class ObitoRinScene:
         blur_l = gaussian_filter(lum, sigma=1.6)
         ink = np.clip((blur_l - lum) * 2.6, 0.0, 0.55)
 
-        # Lift dark outfits/hair so every detail reads cleanly in white-silver dots on #000000
-        tone = 0.28 + 0.72 * (np.clip(lum, 0.0, 1.0) ** 0.78)
-        tone = np.clip(tone - ink, 0.08, 1.0)
+        # Lift dark outfits/hair so every detail reads cleanly in bright white dots on #000000
+        tone = 0.38 + 0.62 * (np.clip(lum, 0.0, 1.0) ** 0.65)
+        tone = np.clip(tone - ink, 0.10, 1.0)
 
         gx = sobel(m, axis=1)
         gy = sobel(m, axis=0)
-        rim = np.clip(np.hypot(gx, gy) * 0.45, 0.0, 0.35) * (m > 0.14)
+        rim = np.clip(np.hypot(gx, gy) * 0.48, 0.0, 0.38) * (m > 0.16)
 
-        fg = np.clip((m - 0.14) / 0.36, 0.0, 1.0)
+        fg = np.clip((m - 0.18) / 0.34, 0.0, 1.0)
         val = np.clip(tone + rim, 0.0, 1.0) * fg
         return np.stack([val, val, val], axis=-1)
 
